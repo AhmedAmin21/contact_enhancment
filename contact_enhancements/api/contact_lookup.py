@@ -35,8 +35,8 @@ from contact_enhancements.utils import (
 
 
 @frappe.whitelist()
-def create_minimal_contact(first_name, phone, country=None, company_name=None):
-	"""Create a new Contact with just a name and a phone number (and optional company/organization).
+def create_minimal_contact(first_name, phone, country=None, company_name=None, email=None):
+	"""Create a new Contact with just a name and a phone number (and optional company/email).
 
 	Backs the "Create New Contact" action in the shared contact-picker
 	dialog (contact_enhancements/public/js/contact_picker_dialog.js) -
@@ -69,6 +69,10 @@ def create_minimal_contact(first_name, phone, country=None, company_name=None):
 			setup/custom_fields.py) - left unset (falls back to that
 			field's "Egypt" DocField default) only if not provided.
 		company_name: optional company/organization name to set on the Contact.
+		email: optional email address (e.g. from User's onboarding dialog)
+			stored as primary Contact Email so Frappe's User.create_contact()
+			resolves this Contact via get_contact_name(user.email) instead of
+			creating a second email-only duplicate Contact.
 
 	Returns:
 		The new Contact's name.
@@ -81,6 +85,8 @@ def create_minimal_contact(first_name, phone, country=None, company_name=None):
 	if country:
 		row["country"] = country
 	contact.append("phone_nos", row)
+	if email and email.strip():
+		contact.append("email_ids", {"email_id": email.strip(), "is_primary": 1})
 	contact.insert()
 	return contact.name
 

@@ -186,6 +186,7 @@ contact_enhancements.show_contact_picker_dialog = function (frm, config) {
 					phone: values.phone,
 					country: values.country,
 					company_name: values.company_name || values.new_company_name || null,
+					email: values.email || null,
 				},
 				freeze: true,
 				callback(r) {

@@ -3,6 +3,8 @@ optional employee_primary_contact/employee_primary_address fields, backed
 by a proactive-but-dismissible contact-picker dialog (public/js/
 employee.js), matching the same UX Customer/Supplier use."""
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -13,7 +15,7 @@ from contact_enhancements.employee_hooks import (
 	sync_employee_contact_from_user,
 )
 from contact_enhancements.tests.test_customer_hooks import make_customer
-from contact_enhancements.tests.test_lead_lookup import make_contact
+from contact_enhancements.tests.test_lead_lookup import _random_mobile_no, make_contact
 from contact_enhancements.tests.test_supplier_hooks import make_address
 
 
@@ -211,3 +213,85 @@ class TestPrimaryContactRequirementIsGrandfathered(FrappeTestCase):
 		)
 		employee.flags.ignore_mandatory = True
 		enforce_primary_contact_on_new_employee(employee)  # must not raise
+
+
+class TestEmployeeUserSyncAndNoSplit(FrappeTestCase):
+	"""End-to-end tests for overrides.employee.CustomEmployee and create_user:
+	saving an Employee linked to a User must never split User.first_name
+	("Full Name") across first/middle/last_name and must never spawn a
+	duplicate email-only Contact."""
+
+	def test_employee_save_preserves_unsplit_user_full_name_and_single_contact(self):
+		contact = make_contact(first_name="Ahmed Mohamed Ali", phone_nos=[_random_mobile_no()])
+		email = f"emp-nosplit-{frappe.generate_hash(length=6)}@example.com"
+		user = make_user(
+			email=email,
+			first_name="Ahmed Mohamed Ali",
+			user_primary_contact=contact.name,
+		)
+		contacts_after_user = frappe.db.count("Contact")
+
+		employee = make_employee(
+			first_name="Ahmed Mohamed Ali",
+			employee_primary_contact=contact.name,
+			user_id=user.name,
+		)
+
+		self.assertEqual(frappe.db.count("Contact"), contacts_after_user)
+
+		user.reload()
+		self.assertEqual(user.first_name, "Ahmed Mohamed Ali")
+		self.assertFalse(user.middle_name)
+		self.assertFalse(user.last_name)
+		self.assertIn("Employee", [r.role for r in user.roles])
+
+		contact.reload()
+		self.assertTrue(contact.has_link("User", user.name))
+		self.assertTrue(contact.has_link("Employee", employee.name))
+
+	def test_employee_save_copies_primary_contact_onto_user_when_blank(self):
+		contact = make_contact(first_name="Salma Khaled Nabil", phone_nos=[_random_mobile_no()])
+		email = f"emp-copy-contact-{frappe.generate_hash(length=6)}@example.com"
+		user = make_user(email=email, first_name="Salma Khaled Nabil")
+		self.assertFalse(user.user_primary_contact)
+
+		make_employee(
+			first_name="Salma Khaled Nabil",
+			employee_primary_contact=contact.name,
+			user_id=user.name,
+		)
+
+		user.reload()
+		self.assertEqual(user.user_primary_contact, contact.name)
+		self.assertEqual(user.first_name, "Salma Khaled Nabil")
+		self.assertFalse(user.middle_name)
+		self.assertFalse(user.last_name)
+
+	def test_create_user_override_keeps_full_name_unsplit_and_reuses_contact(self):
+		from contact_enhancements.overrides.employee import create_user as custom_create_user
+
+		contact = make_contact(first_name="Youssef Amr Farid", phone_nos=[_random_mobile_no()])
+		email = f"emp-create-user-{frappe.generate_hash(length=6)}@example.com"
+		employee = make_employee(
+			first_name="Youssef Amr Farid",
+			employee_primary_contact=contact.name,
+			prefered_email=email,
+		)
+		contacts_before = frappe.db.count("Contact")
+
+		# Prevent send_welcome_mail_to_user from enqueuing an Email Queue row,
+		# which commits the transaction mid-test and leaks fixtures into the DB.
+		with patch("frappe.core.doctype.user.user.User.send_welcome_mail_to_user"):
+			user_name = custom_create_user(employee.name, email=email)
+
+		self.assertEqual(frappe.db.count("Contact"), contacts_before)
+		user = frappe.get_doc("User", user_name)
+		self.assertEqual(user.first_name, "Youssef Amr Farid")
+		self.assertFalse(user.middle_name)
+		self.assertFalse(user.last_name)
+		self.assertEqual(user.user_primary_contact, contact.name)
+
+		contact.reload()
+		self.assertEqual(contact.email_id, email)
+		self.assertEqual(contact.user, user.name)
+		self.assertTrue(contact.has_link("User", user.name))

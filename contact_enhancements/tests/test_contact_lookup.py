@@ -221,6 +221,27 @@ class TestCreateMinimalContact(FrappeTestCase):
 		contact = frappe.get_doc("Contact", name)
 		self.assertEqual(contact.company_name, "Acme Corp")
 
+	def test_creates_contact_with_optional_primary_email(self):
+		name = create_minimal_contact(
+			first_name="Nadia Ahmed Sabry",
+			phone="01033344499",
+			country="Egypt",
+			email="nadia.minimal@example.com",
+		)
+		contact = frappe.get_doc("Contact", name)
+		self.assertEqual(contact.email_id, "nadia.minimal@example.com")
+		self.assertEqual(len(contact.email_ids), 1)
+		self.assertEqual(contact.email_ids[0].is_primary, 1)
+
+	def test_omitting_email_leaves_email_ids_empty(self):
+		name = create_minimal_contact(
+			first_name="Nadia Ahmed Sabry",
+			phone="01033344400",
+			country="Egypt",
+		)
+		contact = frappe.get_doc("Contact", name)
+		self.assertEqual(contact.email_ids, [])
+
 	def test_add_phone_to_contact_if_missing(self):
 		contact = make_contact(first_name="Hassan Ali", phone_nos=["01011112222"])
 		self.assertEqual(len(contact.phone_nos), 1)

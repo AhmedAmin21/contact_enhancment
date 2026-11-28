@@ -150,6 +150,37 @@ def enforce_primary_contact_on_new_employee(doc, method=None):
 		)
 
 
+def prepare_employee_user_sync(doc, method=None):
+	"""Employee before_save hook: stage this Employee's identity context on
+	frappe.flags right before Employee.on_update() calls Employee.update_user().
+
+	Why doc_events instead of override_doctype_class on Employee:
+	hrms also registers override_doctype_class["Employee"] (EmployeeMaster),
+	and Frappe picks class_overrides["Employee"][-1] in installed_apps order.
+	On any site where hrms is installed after contact_enhancements, a class
+	override here is silently shadowed by hrms. Using Employee.before_save ->
+	User.before_save doc_events works regardless of app install order and
+	avoids duplicating ERPNext's Employee.update_user() method.
+
+	Consumed and popped by user_hooks.preserve_user_full_name_from_employee_sync
+	inside the user.save() triggered by Employee.update_user(), and cleared as a
+	safety net in link_employee_contact (Employee.on_update).
+
+	Args:
+		doc: the Employee document about to be saved.
+		method: unused, present for the doc_events hook signature.
+	"""
+	if not doc.get("user_id"):
+		frappe.flags.pop("_ce_employee_user_sync", None)
+		return
+
+	frappe.flags._ce_employee_user_sync = {
+		"user_id": doc.user_id,
+		"employee_name": doc.employee_name or doc.first_name or "",
+		"employee_primary_contact": doc.get("employee_primary_contact"),
+	}
+
+
 def link_employee_contact(doc, method=None):
 	"""Employee on_update hook: Dynamic-Link employee_primary_contact/
 	employee_primary_address back to this Employee - the same fix every
@@ -162,5 +193,6 @@ def link_employee_contact(doc, method=None):
 		doc: the Employee document that was just saved.
 		method: unused, present for the doc_events hook signature.
 	"""
+	frappe.flags.pop("_ce_employee_user_sync", None)
 	ensure_contact_linked_to_parent(doc, "employee_primary_contact")
 	ensure_doc_linked_to_parent(doc, "employee_primary_address", "Address")

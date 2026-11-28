@@ -1,3 +1,4 @@
+
 app_name = "contact_enhancements"
 app_title = "Contact Enhancements"
 app_publisher = "Omar Sabry"
@@ -32,7 +33,7 @@ app_license = "mit"
 # these have to be genuine app_include_js entries instead, loaded on
 # every Desk page.
 app_include_js = [
-	"/assets/contact_enhancements/js/contact_picker_dialog.js?v=3",
+	"/assets/contact_enhancements/js/contact_picker_dialog.js?v=4",
 	"/assets/contact_enhancements/js/linked_addresses.js?v=3",
 	# Post-save dialog that offers to sync linked Contact names when a
 	# Customer/Supplier name changes.  Shared by customer.js and supplier.js,
@@ -193,6 +194,7 @@ doc_events = {
 			# Last, after the backfills above have had their chance.
 			"contact_enhancements.employee_hooks.enforce_primary_contact_on_new_employee",
 		],
+		"before_save": "contact_enhancements.employee_hooks.prepare_employee_user_sync",
 		"on_update": "contact_enhancements.employee_hooks.link_employee_contact",
 	},
 	"Lead": {
@@ -221,6 +223,10 @@ doc_events = {
 		"validate": [
 			"contact_enhancements.user_hooks.validate_user_phone_before_contact_sync",
 			"contact_enhancements.user_hooks.backfill_user_name_from_primary_contact",
+		],
+		"before_save": [
+			"contact_enhancements.user_hooks.preserve_user_full_name_from_employee_sync",
+			"contact_enhancements.user_hooks.sync_user_email_to_primary_contact",
 		],
 		"on_update": "contact_enhancements.user_hooks.link_user_contact",
 	},
@@ -254,10 +260,9 @@ doc_events = {
 
 # Overriding Methods
 # ------------------------------
-#
-# override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "contact_enhancements.event.get_events"
-# }
+override_whitelisted_methods = {
+	"erpnext.setup.doctype.employee.employee.create_user": "contact_enhancements.overrides.employee.create_user",
+}
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,

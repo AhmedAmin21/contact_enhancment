@@ -5,12 +5,18 @@ background-job leniency it depends on (_running_in_background_job /
 normalize_and_validate_contact_phones).
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.core.doctype.user.user import create_contact
 from frappe.tests.utils import FrappeTestCase
 
-from contact_enhancements.tests.test_lead_lookup import make_contact
-from contact_enhancements.user_hooks import link_user_contact, validate_user_phone_before_contact_sync
+from contact_enhancements.tests.test_lead_lookup import _random_mobile_no, make_contact
+from contact_enhancements.user_hooks import (
+	link_user_contact,
+	sync_user_email_to_primary_contact,
+	validate_user_phone_before_contact_sync,
+)
 
 
 def make_user(**kwargs):
@@ -152,3 +158,80 @@ class TestLinkUserContact(FrappeTestCase):
 	def test_noop_without_a_primary_contact(self):
 		user = make_user()
 		link_user_contact(user)  # must not raise
+
+
+class TestSyncUserEmailToPrimaryContact(FrappeTestCase):
+	"""Prevents Frappe core's User.on_update -> create_contact() from
+	spawning a duplicate email-only Contact whenever user_primary_contact
+	was created/picked without that User's email."""
+
+	def test_syncs_email_onto_phone_only_contact_and_prevents_duplicate(self):
+		phone = _random_mobile_no()
+		contact = make_contact(first_name="Ahmed Mohamed Ali", phone_nos=[phone])
+		self.assertEqual(contact.email_ids, [])
+		contacts_before = frappe.db.count("Contact")
+
+		email = f"sync-phone-only-{frappe.generate_hash(length=6)}@example.com"
+		user = make_user(
+			email=email,
+			first_name="Ahmed Mohamed Ali",
+			user_primary_contact=contact.name,
+		)
+
+		# Exactly the one existing Contact — no second email-only Contact created.
+		self.assertEqual(frappe.db.count("Contact"), contacts_before)
+
+		contact.reload()
+		self.assertEqual(contact.email_id, email)
+		self.assertEqual(contact.user, user.name)
+		self.assertTrue(contact.has_link("User", user.name))
+		self.assertEqual(len(contact.phone_nos), 1)
+		self.assertTrue(contact.phone_nos[0].phone.endswith(phone[-9:]))
+
+	def test_appends_secondary_email_without_overwriting_existing_primary_email(self):
+		existing_email = f"personal-{frappe.generate_hash(length=6)}@example.com"
+		contact = make_contact(
+			first_name="Mona Tarek Hassan",
+			phone_nos=[_random_mobile_no()],
+			email_ids=[{"email_id": existing_email, "is_primary": 1}],
+		)
+		contacts_before = frappe.db.count("Contact")
+
+		login_email = f"work-{frappe.generate_hash(length=6)}@example.com"
+		user = make_user(
+			email=login_email,
+			first_name="Mona Tarek Hassan",
+			user_primary_contact=contact.name,
+		)
+
+		self.assertEqual(frappe.db.count("Contact"), contacts_before)
+
+		contact.reload()
+		self.assertEqual(contact.email_id, existing_email)
+		emails = {row.email_id: row.is_primary for row in contact.email_ids}
+		self.assertEqual(emails.get(existing_email), 1)
+		self.assertEqual(emails.get(login_email), 0)
+		self.assertEqual(contact.user, user.name)
+
+	def test_steady_state_resave_does_not_reload_contact(self):
+		contact = make_contact(first_name="Kareem Adel Sami", phone_nos=[_random_mobile_no()])
+		email = f"steady-{frappe.generate_hash(length=6)}@example.com"
+		user = make_user(
+			email=email,
+			first_name="Kareem Adel Sami",
+			user_primary_contact=contact.name,
+		)
+
+		real_get_doc = frappe.get_doc
+		contact_loads = 0
+
+		def spy_get_doc(*args, **kwargs):
+			nonlocal contact_loads
+			if args[:2] == ("Contact", contact.name) and not kwargs.get("for_update"):
+				contact_loads += 1
+			return real_get_doc(*args, **kwargs)
+
+		with patch("contact_enhancements.user_hooks.frappe.get_doc", side_effect=spy_get_doc):
+			sync_user_email_to_primary_contact(user)
+
+		self.assertEqual(contact_loads, 0)

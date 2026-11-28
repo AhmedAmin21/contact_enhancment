@@ -45,6 +45,8 @@ silently vanishing into an Error Log entry no one ever links back to a
 specific User.
 """
 
+import frappe
+
 from contact_enhancements.contact_hooks import strip_phone_formatting_noise
 from contact_enhancements.utils import (
 	backfill_name_from_primary_contact,
@@ -86,6 +88,92 @@ def backfill_user_name_from_primary_contact(doc, method=None):
 	backfill_name_from_primary_contact(doc, "user_primary_contact", "first_name")
 
 
+def preserve_user_full_name_from_employee_sync(doc, method=None):
+	"""User before_save hook: undo ERPNext's Employee.update_user() space-split
+	and carry over employee_primary_contact before sync_user_email_to_primary_contact
+	and User.on_update() run.
+
+	ERPNext's Employee.update_user() checks
+	`if self.employee_name and not (user.first_name and user.last_name):`
+	and splits self.employee_name on spaces into first_name, middle_name,
+	and last_name. Because contact_enhancements stores the full name in
+	first_name (relabeled "Full Name") and leaves last_name blank, that
+	check always fires on every Employee save linked to a User.
+
+	Only triggers when employee_hooks.prepare_employee_user_sync staged
+	frappe.flags._ce_employee_user_sync for this exact User, so manual edits
+	directly on the User form are never interfered with.
+
+	Args:
+		doc: the User document being saved.
+		method: unused, present for the doc_events hook signature.
+	"""
+	ctx = frappe.flags.get("_ce_employee_user_sync")
+	if not ctx or ctx.get("user_id") != doc.name:
+		return
+
+	frappe.flags.pop("_ce_employee_user_sync", None)
+
+	prev = doc.get_doc_before_save()
+	if prev and prev.get("first_name"):
+		doc.first_name = prev.first_name
+		doc.middle_name = prev.middle_name or ""
+		doc.last_name = prev.last_name or ""
+	elif ctx.get("employee_name"):
+		doc.first_name = ctx["employee_name"]
+		doc.middle_name = ""
+		doc.last_name = ""
+
+	doc.set_full_name()
+
+	if ctx.get("employee_primary_contact") and not doc.get("user_primary_contact"):
+		doc.user_primary_contact = ctx["employee_primary_contact"]
+
+
+def sync_user_email_to_primary_contact(doc, method=None):
+	"""User before_save hook: ensure doc.email is recorded on
+	user_primary_contact before User.on_update() runs and enqueues
+	frappe.core.doctype.user.user.create_contact().
+
+	Why before_save (not on_update): User.on_update() calls
+	frappe.enqueue("...create_contact", now=in_test or in_install,
+	enqueue_after_commit=True). In tests/installs create_contact runs
+	synchronously inside User.on_update() BEFORE doc_events["User"]["on_update"],
+	so waiting until on_update would still let create_contact see a missing
+	Contact Email row and insert a duplicate email-only Contact. Running in
+	before_save covers both production (async) and tests (inline), as well as
+	picking an existing Contact that had no email (or a different primary email).
+
+	Appends as non-primary when the Contact already has a primary email so an
+	existing Contact's primary email is never overwritten; get_contact_name()
+	matches any Contact Email row regardless of is_primary.
+
+	Args:
+		doc: the User document being saved.
+		method: unused, present for the doc_events hook signature.
+	"""
+	if doc.name in ("Administrator", "Guest"):
+		return
+
+	contact_name = doc.get("user_primary_contact")
+	email = (doc.get("email") or "").strip()
+	if not contact_name or not email:
+		return
+
+	# Indexed single-row check on child table parent column: steady-state
+	# saves hit this fast path and never load or re-save the Contact.
+	if frappe.db.exists(
+		"Contact Email",
+		{"parent": contact_name, "parenttype": "Contact", "email_id": email},
+	):
+		return
+
+	contact = frappe.get_doc("Contact", contact_name)
+	has_primary = any(row.is_primary for row in contact.email_ids)
+	contact.append("email_ids", {"email_id": email, "is_primary": 0 if has_primary else 1})
+	contact.save(ignore_permissions=bool(doc.flags.ignore_permissions))
+
+
 def link_user_contact(doc, method=None):
 	"""User on_update hook: Dynamic-Link user_primary_contact back to this
 	User - the same fix every other doctype in this app applies (picking a
@@ -94,6 +182,12 @@ def link_user_contact(doc, method=None):
 	requirement every other doctype's own primary-contact field already
 	satisfies. user_primary_contact itself is set by public/js/user.js's
 	own onboarding dialog (setup/custom_fields.py).
+
+	Also sets Contact.user to this User when it is still blank (e.g. when
+	user.email was added as a secondary email on an existing Contact so
+	Contact.set_user(), which only matches primary email_id, left it unset).
+	Done here in on_update (not before_save) because on insert tabUser does
+	not contain doc.name until after db_insert().
 
 	Deliberately does NOT also seed an Address Dynamic-Link to this User
 	the way an earlier version of this hook did (sync_user_address_from_
@@ -111,3 +205,10 @@ def link_user_contact(doc, method=None):
 		method: unused, present for the doc_events hook signature.
 	"""
 	ensure_contact_linked_to_parent(doc, "user_primary_contact")
+
+	contact_name = doc.get("user_primary_contact")
+	if not contact_name or doc.name in ("Administrator", "Guest"):
+		return
+
+	if not frappe.db.get_value("Contact", contact_name, "user"):
+		frappe.db.set_value("Contact", contact_name, "user", doc.name, update_modified=False)
